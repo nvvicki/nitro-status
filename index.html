@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Nitro</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23e3a33b'/%3E%3C/svg%3E">
+  <style>
+    :root { --bg: #16171a; --panel: #1f2125; --line: #33363c; --text: #e9e9ec; --muted: #9a9ca3; --accent: #e3a33b; --ok: #4fcf6a; --warn: #ffb547; --bad: #ff6b6b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    main { width: min(460px, 100%); display: flex; flex-direction: column; gap: 18px; }
+    h1 { margin: 0; font-size: 22px; letter-spacing: 0.5px; color: var(--accent); }
+    .card { display: flex; flex-direction: column; gap: 14px; padding: 22px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); }
+    .state { display: flex; align-items: center; gap: 12px; font-size: 19px; font-weight: 650; }
+    .dot { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); }
+    .up .dot { background: var(--ok); box-shadow: 0 0 0 5px color-mix(in srgb, var(--ok) 22%, transparent); }
+    .checking .dot { background: var(--warn); animation: pulse 1.2s infinite; }
+    .down .dot, .dead .dot { background: var(--bad); }
+    @keyframes pulse { 50% { opacity: 0.35; } }
+    @media (prefers-reduced-motion: reduce) { .checking .dot { animation: none; } }
+    p { margin: 0; color: var(--muted); }
+    .go { display: block; padding: 14px 18px; border-radius: 12px; background: var(--accent); color: #1b1300; font-weight: 700; font-size: 17px; text-align: center; text-decoration: none; }
+    .go:focus-visible, button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    code { padding: 2px 6px; border-radius: 6px; background: #2a2d33; color: var(--text); font-size: 14px; overflow-wrap: anywhere; }
+    button { min-height: 38px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line); background: #2a2d33; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+    label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+    small { color: var(--muted); font-size: 13px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>NITRO</h1>
+    <section id="card" class="card checking" aria-live="polite">
+      <div class="state"><span class="dot" aria-hidden="true"></span><span id="state">Sprawdzam…</span></div>
+      <p id="info"></p>
+      <a id="go" class="go" hidden>Otwórz Nitro</a>
+      <div id="addr" class="row" hidden><code id="url"></code><button id="copy" type="button">Kopiuj link</button></div>
+      <label id="autoRow" hidden><input id="auto" type="checkbox"> Przenoś mnie od razu, gdy Nitro działa</label>
+    </section>
+    <small id="foot"></small>
+  </main>
+  <script>
+    // Strona statusu Nitro (labs/github-pages). Czyta status.json z tajnego gista, który backend Nitro zapisuje przy
+    // każdym starcie, zatrzymaniu i wygaśnięciu tunelu, a potem sprawdza na żywo, czy Nitro odpowiada
+    // (GET <adres>/health z nagłówkiem CORS; strona błędu Cloudflare przy martwym tunelu go nie ma).
+    // Który gist: z linku po „#” (#login/identyfikator). Tej części przeglądarka nie wysyła do serwera, więc
+    // w publicznym repozytorium strony nie ma ani adresu Nitro, ani identyfikatora gista.
+    const EVERY = 30_000 // ponowne sprawdzenie, gdy Nitro nie działa
+    const API = 'https://api.github.com' // świeże dane, ale bez tokenu 60 zapytań na godzinę z jednego adresu IP
+    const RAW = 'https://gist.githubusercontent.com' // bez limitu, ale z pamięcią podręczną do ok. 5 min
+    const ref = (() => {
+      const m = decodeURIComponent(location.hash.slice(1)).match(/^(?:([A-Za-z0-9-]{1,39})\/)?([0-9a-f]{20,40})$/)
+      return m ? { owner: m[1] || '', id: m[2] } : null
+    })()
+    let polls = 0
+    let apiBlockedUntil = 0
+
+    // Świeżo przez API co czwarte sprawdzenie (i gdy nie znamy loginu), inaczej przez surowy plik.
+    async function readStatus(fresh) {
+      if ((fresh || !ref.owner) && Date.now() > apiBlockedUntil) {
+        const r = await fetch(`${API}/gists/${ref.id}`, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } })
+        if (r.ok) {
+          const g = await r.json()
+          ref.owner = ref.owner || g.owner?.login || ''
+          const f = g.files?.['status.json']
+          if (!f) throw new Error('brak status.json w gist')
+          return JSON.parse(f.content)
+        }
+        if (r.status === 404) throw new Error('404')
+        // limit zapytań: przerwa do czasu podanego przez GitHub, w tym czasie surowy plik
+        const reset = Number(r.headers.get('x-ratelimit-reset'))
+        apiBlockedUntil = reset ? reset * 1000 : Date.now() + 15 * 60_000
+        if (!ref.owner) throw new Error(String(r.status))
+      }
+      const r = await fetch(`${RAW}/${ref.owner}/${ref.id}/raw/status.json?t=${Date.now()}`, { cache: 'no-store' })
+      if (!r.ok) throw new Error(String(r.status))
+      return r.json()
+    }
+    const AUTO_KEY = 'nitro.status.auto'
+    // Tylko adres tunelu Cloudflare (https, bez ścieżki): nawet podrobiony status.json nie wstawi tu linku
+    // javascript: ani adresu innej strony.
+    const ALLOWED_HOST = /^[a-z0-9-]+\.trycloudflare\.com$/
+    function safeUrl(raw) {
+      try {
+        const u = new URL(raw)
+        return u.protocol === 'https:' && ALLOWED_HOST.test(u.hostname) && !u.port && !u.username && u.pathname === '/' && !u.search && !u.hash ? u.origin : ''
+      } catch {
+        return ''
+      }
+    }
+    const $ = (id) => document.getElementById(id)
+    const params = new URLSearchParams(location.search)
+    let shownUrl = ''
+    let redirected = false
+
+    const time = (d) => d.toLocaleString('pl-PL', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    function left(ms) {
+      const m = Math.max(0, Math.round(ms / 60000))
+      return m >= 60 ? `${Math.floor(m / 60)} godz. ${m % 60} min` : `${m} min`
+    }
+
+    function show(kind, state, info, url) {
+      $('card').className = `card ${kind}`
+      $('state').textContent = state
+      $('info').textContent = info
+      const up = kind === 'up'
+      $('go').hidden = !up
+      $('autoRow').hidden = !up
+      $('addr').hidden = !url
+      if (url) {
+        $('go').href = url
+        $('url').textContent = url
+        shownUrl = url
+      }
+      document.title = up ? 'Nitro: działa' : kind === 'checking' ? 'Nitro' : 'Nitro: wyłączone'
+    }
+
+    async function alive(url) {
+      const ctl = new AbortController()
+      const timer = setTimeout(() => ctl.abort(), 8000)
+      try {
+        const r = await fetch(`${url}/health`, { cache: 'no-store', signal: ctl.signal })
+        return r.ok
+      } catch {
+        return false
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    async function check(fresh = false) {
+      if (!ref) {
+        show('down', 'Niepełny link', 'Ten link nie ma części po „#” z identyfikatorem. Użyj pełnego linku, który dostałeś (kończy się na #login/…).')
+        return
+      }
+      let st
+      try {
+        st = await readStatus(fresh || polls++ % 4 === 0)
+      } catch (e) {
+        show('down', 'Brak informacji', e.message === '404' ? 'Nie ma takiego gista: sprawdź, czy link jest pełny.' : 'Nie udało się odczytać stanu Nitro z GitHuba. Spróbuję ponownie za chwilę.')
+        return later()
+      }
+      const updated = st.updated ? new Date(st.updated) : null
+      $('foot').textContent = updated ? `Stan zapisany przez Nitro: ${time(updated)}` : ''
+      const expires = st.expires ? new Date(st.expires) : null
+      if (st.state === 'up' && st.url && !safeUrl(st.url)) {
+        show('dead', 'Podejrzany adres', 'zapisany stan podaje adres spoza trycloudflare.com, więc strona go nie pokaże. Sprawdź gist i token.')
+        return later()
+      }
+      if (st.url) st.url = safeUrl(st.url)
+      if (st.state !== 'up' || !st.url) {
+        show('down', 'Nitro jest wyłączone', 'Włącz je komendą !start na Discordzie. Ta strona sama zauważy nowy adres.')
+        return later()
+      }
+      if (expires && expires < new Date()) {
+        show('down', 'Tunel wygasł', `Adres działał do ${time(expires)}. Włącz Nitro ponownie komendą !start na Discordzie.`)
+        return later()
+      }
+      show('checking', 'Sprawdzam, czy Nitro odpowiada…', '', st.url)
+      if (!(await alive(st.url))) {
+        show('dead', 'Nitro nie odpowiada', 'Adres jest zapisany, ale Nitro pod nim nie odpowiada: Raspberry Pi może być wyłączone albo tunel padł. Sprawdzam ponownie co 30 s; na Discordzie pomoże !status albo !start.', st.url)
+        return later()
+      }
+      show('up', 'Nitro działa', expires ? `Adres ważny jeszcze ${left(expires - new Date())} (do ${time(expires)}).` : '', st.url)
+      if (!redirected && ($('auto').checked || params.has('go'))) {
+        redirected = true
+        location.replace(st.url)
+      }
+      // działa: sprawdzamy rzadziej, żeby zauważyć wygaśnięcie albo zmianę adresu
+      later(5 * 60_000)
+    }
+
+    let timer = 0
+    function later(ms = EVERY) {
+      clearTimeout(timer)
+      timer = setTimeout(check, ms)
+    }
+
+    $('auto').checked = localStorage.getItem(AUTO_KEY) === '1'
+    $('auto').addEventListener('change', (e) => {
+      localStorage.setItem(AUTO_KEY, e.target.checked ? '1' : '0')
+      if (e.target.checked && $('card').classList.contains('up')) location.replace(shownUrl)
+    })
+    $('copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(shownUrl)
+        $('copy').textContent = 'Skopiowano'
+      } catch {
+        $('copy').textContent = 'Nie udało się'
+      }
+      setTimeout(() => ($('copy').textContent = 'Kopiuj link'), 1500)
+    })
+    // powrót do karty: od razu świeży stan
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check(true))
+    window.addEventListener('hashchange', () => location.reload())
+    check()
+  </script>
+</body>
+</html>
