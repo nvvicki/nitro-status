@@ -29,6 +29,8 @@
     button { min-height: 38px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line); background: #2a2d33; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
     label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
     small { color: var(--muted); font-size: 13px; }
+    .warn { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid #c98a1c; background: #33270f; color: #ffd591; font-size: 14px; }
+    .warn.bad { border-color: #b8443f; background: #3a1716; color: #ffb3ae; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -42,6 +44,7 @@
       <div id="addr" class="row" hidden><code id="url"></code><button id="copy" type="button">Kopiuj link</button></div>
       <label id="autoRow" hidden><input id="auto" type="checkbox"> Przenoś mnie od razu, gdy Nitro działa</label>
     </section>
+    <p id="warn" class="warn" role="alert" hidden></p>
     <small id="foot"></small>
   </main>
   <script>
@@ -57,7 +60,30 @@
       const m = decodeURIComponent(location.hash.slice(1)).match(/^(?:([A-Za-z0-9-]{1,39})\/)?([0-9a-f]{20,40})$/)
       return m ? { owner: m[1] || '', id: m[2] } : null
     })()
+    const STALE = 50 * 3600_000 // backend zapisuje stan co najmniej raz na dobę; starszy = porzucony
+    const TOKEN_WARN = 7 * 24 * 3600_000
     let polls = 0
+
+    // Ostrzeżenie pod kartą: token GitHuba (backend nim zapisuje stan) wygasa albo wygasł, stan dawno nieodświeżany.
+    function warn(st) {
+      const now = Date.now()
+      const tok = st.tokenExpires ? new Date(st.tokenExpires) : null
+      const upd = st.updated ? new Date(st.updated) : null
+      let text = ''
+      let bad = false
+      if (tok && tok <= now) {
+        text = `Token GitHuba, którym Nitro aktualizuje tę stronę, wygasł ${time(tok)}. Stan powyżej może być nieaktualny: właściciel musi utworzyć nowy token.`
+        bad = true
+      } else if (upd && now - upd > STALE) {
+        text = `Nitro nie aktualizowało tej strony od ${time(upd)}: Raspberry Pi może być wyłączone na dłużej albo token przestał działać. Stan może być nieaktualny.`
+        bad = true
+      } else if (tok && tok - now < TOKEN_WARN) {
+        text = `Token GitHuba tej strony wygasa ${time(tok)}. Właściciel powinien go odnowić, inaczej strona przestanie pokazywać nowe adresy.`
+      }
+      $('warn').hidden = !text
+      $('warn').textContent = text
+      $('warn').className = bad ? 'warn bad' : 'warn'
+    }
     let apiBlockedUntil = 0
 
     // Świeżo przez API co czwarte sprawdzenie (i gdy nie znamy loginu), inaczej przez surowy plik.
@@ -145,6 +171,7 @@
         show('down', 'Brak informacji', e.message === '404' ? 'Nie ma takiego gista: sprawdź, czy link jest pełny.' : 'Nie udało się odczytać stanu Nitro z GitHuba. Spróbuję ponownie za chwilę.')
         return later()
       }
+      warn(st)
       const updated = st.updated ? new Date(st.updated) : null
       $('foot').textContent = updated ? `Stan zapisany przez Nitro: ${time(updated)}` : ''
       const expires = st.expires ? new Date(st.expires) : null
