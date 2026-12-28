@@ -31,6 +31,11 @@
     small { color: var(--muted); font-size: 13px; }
     .warn { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid #c98a1c; background: #33270f; color: #ffd591; font-size: 14px; }
     .warn.bad { border-color: #b8443f; background: #3a1716; color: #ffb3ae; }
+    ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    li a { display: block; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: #2a2d33; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+    li a:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    li small { display: block; }
+    h2 { margin: 0; font-size: 15px; color: var(--muted); font-weight: 600; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -43,6 +48,10 @@
       <a id="go" class="go" hidden>Otwórz Nitro</a>
       <div id="addr" class="row" hidden><code id="url"></code><button id="copy" type="button">Kopiuj link</button></div>
       <label id="autoRow" hidden><input id="auto" type="checkbox"> Przenoś mnie od razu, gdy Nitro działa</label>
+    </section>
+    <section id="boxes" class="card" hidden>
+      <h2>Kontenery tymczasowe</h2>
+      <ul id="boxList"></ul>
     </section>
     <p id="warn" class="warn" role="alert" hidden></p>
     <small id="foot"></small>
@@ -130,7 +139,25 @@
       return m >= 60 ? `${Math.floor(m / 60)} godz. ${m % 60} min` : `${m} min`
     }
 
+    // Kontenery, które właściciel kazał pokazać. Link składamy sami z adresu tunelu i tokenu o znanej postaci.
+    function boxes(list, url) {
+      const items = (Array.isArray(list) ? list : []).filter((b) => /^[A-Za-z0-9_-]{32}$/.test(b?.token) && new Date(b.expires) > new Date())
+      $('boxes').hidden = !url || !items.length
+      $('boxList').replaceChildren(...(url ? items : []).map((b) => {
+        const li = document.createElement('li')
+        const a = document.createElement('a')
+        a.href = `${url}/b/${b.token}`
+        a.textContent = String(b.title)
+        const info = document.createElement('small')
+        info.textContent = `wygasa ${time(new Date(b.expires))}${b.locked ? ' · na hasło' : ''}`
+        a.append(info)
+        li.append(a)
+        return li
+      }))
+    }
+
     function show(kind, state, info, url) {
+      if (kind !== 'up' && kind !== 'checking') boxes([], '')
       $('card').className = `card ${kind}`
       $('state').textContent = state
       $('info').textContent = info
@@ -193,6 +220,7 @@
         show('dead', 'Nitro nie odpowiada', 'Adres jest zapisany, ale Nitro pod nim nie odpowiada: Raspberry Pi może być wyłączone albo tunel padł. Sprawdzam ponownie co 30 s; na Discordzie pomoże !status albo !start.', st.url)
         return later()
       }
+      boxes(st.boxes, st.url)
       show('up', 'Nitro działa', expires ? `Adres ważny jeszcze ${left(expires - new Date())} (do ${time(expires)}).` : '', st.url)
       if (!redirected && ($('auto').checked || params.has('go'))) {
         redirected = true
